@@ -1,0 +1,16 @@
+# 依赖与构建产物
+node_modules/
+*.log
+*.tmp
+
+# 本地缓存 / 运行期产物（正常缓存位于 $DSH_HOME/skill-fast/，不应进仓库）
+.skill-fast-cache/
+cache.json
+
+# 本地归档、备份与临时工作目录
+version/
+*.bak
+*.bak-*
+.probe-work/
+.DS_Store
+Thumbs.db

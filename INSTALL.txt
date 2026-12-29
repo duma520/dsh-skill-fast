@@ -1,0 +1,115 @@
+dsh-skill-fast v0.1.0 — 安装与快速上手
+=====================================
+
+这是什么
+--------
+DSH（DeepSeek Harness）主机端插件：把本地 filesystem 技能提供方首次/新会话时
+的串行技能扫描改为有界并发读取 + 两层缓存（进程内存 / 跨重启磁盘），技能文件
+变化时由上游 watcher 的 invalidate 回调清空两层缓存；任何快速路径异常或带
+host 的隔离调用都回退到 DSH 原生 list()。不改 DSH 程序文件，不改变技能语义。
+
+仓库：https://github.com/duma520/dsh-skill-fast
+许可：MIT，Copyright (c) 2026 duma520。
+
+系统要求
+--------
+- 可加载该插件的 DeepSeek Harness（本插件只在 DSH 0.x 的 skills 服务上验证，
+  package.json 未声明 peer/engines 版本闸门，见「已知限制」）。
+- Node.js（ESM）：插件零第三方依赖，仅使用 node:fs / fs/promises / path / os。
+- 只需主机端，无 Web/客户端半边，无构建步骤。
+
+三步安装
+--------
+说明：<DSH_HOME> 默认为用户目录下的 .dsh（可用环境变量 DSH_HOME 覆盖）；
+<profile> 为你正在使用的 DSH profile 名（例如 desktop 或 web）。
+
+第 1 步：取得插件并放到长期目录
+  从 Release 页下载 dsh-skill-fast-v0.1.0.zip 并解压（例如解压到
+  ~/dsh-plugins/dsh-skill-fast），或 git clone 本仓库到同一类长期目录。
+  解压目录应直接包含 index.js、package.json、cordis.patch.yml。
+
+第 2 步：登记到 profile
+  编辑 <DSH_HOME>/profiles/<profile>/package.json（JSON 必须合法）：
+
+    {
+      "dependencies": {
+        "@duma520/dsh-skill-fast": "link:<插件目录的绝对路径>"
+      },
+      "dsh": {
+        "profile": {
+          "bundles": [
+            "...",
+            "@duma520/dsh-skill-fast"
+          ]
+        }
+      }
+    }
+
+  然后在 profile 的 node_modules 里建立链接（二选一）：
+
+  Windows（PowerShell，目录 junction）：
+    New-Item -ItemType Directory -Force -Path "$env:DSH_HOME\profiles\<profile>\node_modules\@duma520" | Out-Null
+    New-Item -ItemType Junction `
+      -Path   "$env:DSH_HOME\profiles\<profile>\node_modules\@duma520\dsh-skill-fast" `
+      -Target "<插件目录的绝对路径>"
+    （未设置 DSH_HOME 时把 $env:DSH_HOME 换成 $env:USERPROFILE\.dsh）
+
+  macOS / Linux（符号链接）：
+    mkdir -p ~/.dsh/profiles/<profile>/node_modules/@duma520
+    ln -s <插件目录的绝对路径> ~/.dsh/profiles/<profile>/node_modules/@duma520/dsh-skill-fast
+
+  若你的 profile 使用 pnpm 管理依赖，也可以运行 pnpm install 代替手工建链接。
+  注意：JSON 路径用正斜杠（如 `/opt/dsh-plugins/dsh-skill-fast` 这样的 Unix 风格绝对路径）最省事；反斜杠要写 \\。
+  修改 profile 的 package.json 前建议先备份；不要改动其他插件的登记项。
+
+第 3 步：完全重启 DSH 并验证
+  1) 重启后查看 DSH 日志，应出现类似：
+       [skill-fast] v0.1.0 已启用（并发 16，缓存 12h）
+  2) 检查缓存文件是否生成：
+       <DSH_HOME>/skill-fast/cache.json
+     （Windows 默认位于用户目录下的 `.dsh\skill-fast\cache.json`）
+  3) 新开一个会话：技能清单应正常出现；在缓存有效且未失效时，再次列出技能
+     走内存缓存（原 README 记录热命中约 0–1ms；2026-12-17 本机实测，见 README）。
+
+配置
+----
+默认配置已在 cordis.patch.yml 里：
+  enabled: true
+  concurrency: 16
+  cacheTtlHours: 12
+
+可在 profile 的 cordis.patch.yml 覆盖（或在插件条目 config 下追加）：
+  - enabled：默认 true；设 false 后插件不接管，行为回到 DSH 原生串行扫描。
+  - concurrency：默认 16，范围 1–64（整数，越界截断）；同时读取的技能文件数上限。
+  - cacheTtlHours：默认 12，范围 0.1–168（小时）；内存与磁盘缓存条目有效期。
+  - cacheDir：默认未设置 → <DSH_HOME>/skill-fast；设置后缓存文件为
+    <cacheDir>/cache.json（相对路径按进程当前目录 resolve）。
+  - logStats：默认 false；设为 true 时每次冷扫描输出一行
+    [skill-fast] <provider>: N 个技能，Xms，complete=true|false
+  cacheDir 与 logStats 由 index.js 支持，但默认 cordis.patch.yml 未列出，需要时
+  自行加在 config 下。配置在插件加载时读取，修改后需完全重启 DSH。
+
+数据文件
+--------
+- <DSH_HOME>/skill-fast/cache.json（或 <cacheDir>/cache.json）：
+  JSON，version=1，记录每个「provider 配置指纹 + 工作目录」条目：时间戳 t、
+  技能候选元数据 candidates、以及根目录/文件指纹 fp（路径、mtimeMs、文件大小）。
+  只缓存完整扫描（complete=true）的结果；写缓存失败不影响技能列表返回。
+- 该文件为本地明文 JSON（含技能名/描述/路径），不要提交到仓库或公开分享；
+  可随时安全删除让插件下次冷扫描重建。
+
+临时停用 / 回滚 / 卸载
+----------------------
+- 临时停用：在 profile 配置中把 skill-fast 的 enabled 改为 false，重启 DSH；
+  插件 apply 直接返回，不再接管技能提供方。
+- 彻底卸载：从 profile 的 package.json 的 dependencies 与 dsh.profile.bundles
+  删除 @duma520/dsh-skill-fast，删除 node_modules/@duma520/dsh-skill-fast 链接，
+  重启 DSH；<DSH_HOME>/skill-fast/cache.json 可按需删除。
+
+维护与验证命令
+--------------
+  node --check index.js
+  node -e "import('./index.js').then(m=>console.log(m.name, m.inject))"
+  本仓库当前没有自动化测试脚本；以上两条是本发布执行过的全部检查。
+
+更多内容（字段表、3+ 场景示例、原理、排错、FAQ、版本记录）见 README.md。

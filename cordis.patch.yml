@@ -1,0 +1,7 @@
+- insert:
+    - id: skill-fast
+      name: '@duma520/dsh-skill-fast'
+      config:
+        enabled: true
+        concurrency: 16
+        cacheTtlHours: 12
